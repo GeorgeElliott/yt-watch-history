@@ -7,6 +7,7 @@ const log = (...args) => { if (DEBUG) console.log('[WatchHistory for YouTube]', 
 
 let rewatchingVideoId = null;
 let completedVideoId = null;
+let completedVideoTime = 0;
 let resumeAppliedVideoId = null;
 let resumePendingVideoId = null;
 let liveTrackingVideoId = null;
@@ -17,6 +18,7 @@ let watchLastSampleAt = 0;
 let watchLastCurrentTime = 0;
 let watchAccumulatedSeconds = 0;
 let countBackgroundPlayback = false;
+let cachedWatchedThreshold = 95;
 // Until the initial setting is loaded, do not record automatic activity.
 let ghostModeActive = true;
 let recordingGeneration = 0;
@@ -30,10 +32,131 @@ const resetRecordingTracking = () => {
   liveTrackingVideoId = null;
   liveLastSampleAt = 0;
   completedVideoId = null;
+  completedVideoTime = 0;
   rewatchingVideoId = null;
 };
 
 const isWatchPage = () => location.pathname === '/watch';
+
+// YouTube reuses the content video element for in-stream adverts.
+const isAdPlaying = () => Boolean(document.querySelector('#movie_player.ad-showing, #movie_player.ad-interrupting'));
+
+const suspendAdTracking = () => {
+  if (!isAdPlaying()) return false;
+  // Keep time already watched, but never sample the advert's media clock.
+  flushActiveWatchTime(null, watchTrackingVideoId, watchTrackingState);
+  liveTrackingVideoId = null;
+  liveLastSampleAt = 0;
+  return true;
+};
+
+const EXCLUDED_VIDEO_ANCESTOR_SELECTOR = [
+  '[hidden]',
+  'ytd-browse',
+  'ytd-video-preview',
+  '#inline-preview-player',
+  'ytd-miniplayer'
+].join(', ');
+
+const getWatchVideo = () => {
+  if (typeof document.querySelectorAll !== 'function') {
+    return document.querySelector('video');
+  }
+  const watchPlayerSelectors = [
+    'ytd-watch-flexy #movie_player video.html5-main-video',
+    'ytd-watch-grid #movie_player video.html5-main-video',
+    '#movie_player video.html5-main-video',
+    '#movie_player video'
+  ];
+  for (const selector of watchPlayerSelectors) {
+    const candidates = document.querySelectorAll(selector);
+    for (const candidate of candidates) {
+      if (!candidate.closest || !candidate.closest(EXCLUDED_VIDEO_ANCESTOR_SELECTOR)) {
+        return candidate;
+      }
+    }
+  }
+  const videos = document.querySelectorAll('video');
+  for (const candidate of videos) {
+    if (!candidate.closest || !candidate.closest(EXCLUDED_VIDEO_ANCESTOR_SELECTOR)) {
+      return candidate;
+    }
+  }
+  return null;
+};
+
+const isWatchRootStale = (videoId) => {
+  if (!videoId || typeof document.querySelectorAll !== 'function') return false;
+  const watchRoots = [...document.querySelectorAll('ytd-watch-flexy, ytd-watch-grid')]
+    .filter((root) => !root.closest || !root.closest('[hidden]'));
+  if (!watchRoots.length) return false;
+  return !watchRoots.some((root) => root.getAttribute('video-id') === videoId || !root.hasAttribute('video-id'));
+};
+
+const sanitizeWatchTitle = (rawTitle) => {
+  const cleaned = String(rawTitle || '')
+    .replace(/^\(\d+\)\s+/, '')
+    .replace(/\s*-\s*YouTube$/, '')
+    .trim();
+  return cleaned === 'YouTube' ? '' : cleaned;
+};
+
+const getWatchTitle = (videoId = new URLSearchParams(window.location.search).get('v') || '') => {
+  if (typeof document.querySelectorAll === 'function' && !isWatchRootStale(videoId)) {
+    const watchRoots = [...document.querySelectorAll('ytd-watch-flexy, ytd-watch-grid')]
+      .filter((root) => !root.closest || !root.closest('[hidden]'));
+    const activeRoot = watchRoots.find((root) => !videoId || root.getAttribute('video-id') === videoId)
+      || watchRoots.find((root) => !root.hasAttribute('video-id'));
+    const titleRoot = activeRoot || document;
+    const titleSelectors = [
+      'ytd-watch-metadata h1 yt-formatted-string',
+      'ytd-watch-metadata #title h1',
+      'ytd-video-primary-info-renderer h1.title yt-formatted-string'
+    ];
+    for (const selector of titleSelectors) {
+      const elements = titleRoot.querySelectorAll(selector);
+      for (const element of elements) {
+        if (element.closest && element.closest('[hidden], ytd-browse, ytd-playlist-panel-renderer, ytd-miniplayer')) continue;
+        const text = (element.textContent || '').trim();
+        if (text) return text;
+      }
+    }
+  }
+
+  if (videoId && typeof getPlayerResponse === 'function') {
+    const response = getPlayerResponse();
+    if (response?.videoDetails?.videoId === videoId) {
+      const playerTitle = String(response.videoDetails.title || '').trim();
+      if (playerTitle) return playerTitle;
+    }
+  }
+
+  if (isWatchRootStale(videoId)) return '';
+  return sanitizeWatchTitle(document.title);
+};
+
+const extractJsonObject = (source, startIndex) => {
+  if (startIndex < 0 || source[startIndex] !== '{') return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = startIndex; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(startIndex, i + 1);
+    }
+  }
+  return null;
+};
 
 const getPlayerResponse = () => {
   const marker = 'ytInitialPlayerResponse = ';
@@ -45,11 +168,11 @@ const getPlayerResponse = () => {
     if (markerIndex < 0) continue;
 
     const jsonStart = source.indexOf('{', markerIndex + marker.length);
-    const jsonEnd = source.lastIndexOf('}');
-    if (jsonStart < 0 || jsonEnd <= jsonStart) continue;
+    const jsonText = extractJsonObject(source, jsonStart);
+    if (!jsonText) continue;
 
     try {
-      latestResponse = JSON.parse(source.slice(jsonStart, jsonEnd + 1));
+      latestResponse = JSON.parse(jsonText);
     } catch {
       // YouTube may replace the inline response while navigating in-place.
     }
@@ -57,21 +180,26 @@ const getPlayerResponse = () => {
   return latestResponse;
 };
 
-const getVideoStreamState = () => {
+const getVideoStreamState = (videoId = new URLSearchParams(window.location.search).get('v') || '') => {
   const response = getPlayerResponse();
   const videoDetails = response?.videoDetails;
-  const broadcastDetails = response?.microformat?.playerMicroformatRenderer?.liveBroadcastDetails;
-  const isLiveContent = videoDetails?.isLiveContent === true || Boolean(broadcastDetails);
-  const isCurrentlyLive = broadcastDetails?.isLiveNow === true;
+  const responseMatches = !videoId || !videoDetails?.videoId || videoDetails.videoId === videoId;
+  if (responseMatches) {
+    const broadcastDetails = response?.microformat?.playerMicroformatRenderer?.liveBroadcastDetails;
+    const isLiveContent = videoDetails?.isLiveContent === true || Boolean(broadcastDetails);
+    const isCurrentlyLive = broadcastDetails?.isLiveNow === true;
 
-  if (isCurrentlyLive) return 'live';
-  if (isLiveContent) return 'liveReplay';
+    if (isCurrentlyLive) return 'live';
+    if (isLiveContent) return 'liveReplay';
+  }
 
-  // Fallback for pages where player metadata has not been injected yet.
-  const badge = document.querySelector('.ytp-live-badge');
-  const hasLiveBadge = badge != null && getComputedStyle(badge).display !== 'none';
-  const video = document.querySelector('video');
-  if (hasLiveBadge && video && !Number.isFinite(video.duration)) return 'live';
+  // Fallback for SPA navigations where ytInitialPlayerResponse belongs to an earlier page.
+  const player = document.getElementById('movie_player') || document;
+  const badge = player.querySelector('.ytp-live-badge');
+  const hasLiveBadge = badge != null
+    && (!badge.closest || !badge.closest('[hidden]'))
+    && (typeof getComputedStyle !== 'function' || getComputedStyle(badge).display !== 'none');
+  if (hasLiveBadge) return 'live';
   return 'normal';
 };
 
@@ -79,13 +207,27 @@ const isLiveStream = () => getVideoStreamState() === 'live';
 
 //  Resume & Save (watch pages only) 
 
-const resumeVideo = () => {
-  if (!isWatchPage()) return;
+const hasExplicitTimestamp = () => {
+  const params = new URLSearchParams(window.location.search);
+  const raw = (params.get('t') || params.get('start') || '').trim();
+  if (!raw) return false;
+  const match = raw.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/i);
+  if (!match) return false;
+  const seconds = (parseInt(match[1] || '0', 10) * 3600)
+    + (parseInt(match[2] || '0', 10) * 60)
+    + parseInt(match[3] || '0', 10);
+  return seconds > 0;
+};
 
-  const video   = document.querySelector('video');
+const resumeVideo = () => {
+  if (!isWatchPage() || isAdPlaying()) return;
+
+  const video   = getWatchVideo();
   const videoId = new URLSearchParams(window.location.search).get('v');
 
   if (!video || !videoId) return;
+  if (isWatchRootStale(videoId)) return;
+  if (typeof video.readyState === 'number' && video.readyState < 1) return;
   if (resumeAppliedVideoId === videoId || resumePendingVideoId === videoId) return;
 
   resumePendingVideoId = videoId;
@@ -93,104 +235,299 @@ const resumeVideo = () => {
 
   // If this is a livestream, jump to the live edge immediately.
   if (isLiveStream()) {
-    video.currentTime = video.duration;
+    if (Number.isFinite(video.duration)) video.currentTime = video.duration;
     resumePendingVideoId = null;
     resumeAppliedVideoId = videoId;
     log('Livestream detected — jumped to live');
     return;
   }
 
+  const explicitTimestamp = hasExplicitTimestamp();
+
   // Ask the background service worker to look up the saved position
   // in IndexedDB. Content scripts cannot access extension IDB directly.
   chrome.runtime.sendMessage({ type: 'idb-get-video', videoId }, (response) => {
     if (resumePendingVideoId === videoId) resumePendingVideoId = null;
+    if (isAdPlaying()) return;
     if (generation !== recordingGeneration || new URLSearchParams(window.location.search).get('v') !== videoId) return;
+    if (isWatchRootStale(videoId)) return;
+    if (typeof video.readyState === 'number' && video.readyState < 1) return;
 
     const savedVideo = response && response.video;
-    // Only auto-jump if the user hasn't already seeked past the start.
-    if (savedVideo && video.currentTime < 5) {
-      rewatchingVideoId = !ghostModeActive && savedVideo.watched ? videoId : null;
-      const startTime = savedVideo.watched ? 0 : savedVideo.time;
-      video.currentTime = startTime;
-      log(`Resumed at ${startTime}s`);
+    // Only auto-jump if the user hasn't already seeked past the start or opened an explicit &t= link.
+    if (savedVideo) {
+      if (!ghostModeActive && savedVideo.watched && !explicitTimestamp && video.currentTime < 5) {
+        rewatchingVideoId = videoId;
+      }
+      if (!explicitTimestamp && video.currentTime < 5) {
+        const startTime = savedVideo.watched ? 0 : savedVideo.time;
+        video.currentTime = startTime;
+        log(`Resumed at ${startTime}s`);
+      }
     }
     resumeAppliedVideoId = videoId;
   });
 };
 
-const getChannelName = () => {
-  // Target the video owner's channel link specifically
-  // On watch pages, this is in the info section near the title
-  let channelLink = document.querySelector(
-    'ytd-channel-name a, ' +
-    '#channel-name a, ' +
-    'a[href*="/@"][class*="channel"], ' +
-    'a[href*="/channel/"][class*="channel"]'
-  );
-  
-  if (channelLink) {
-    const text = channelLink.textContent.trim()
-      || channelLink.getAttribute('title')
-      || channelLink.getAttribute('aria-label');
-    if (text) return text;
-  }
-  
-  // Fallback: look for channel name in structured data
-  const channelMeta = document.querySelector('ytd-channel-name');
-  if (channelMeta) {
-    const text = channelMeta.textContent.trim();
-    if (text && text.length > 0 && text.length < 200) return text;
-  }
-  
-  // Last resort: search metadata
+const YOUTUBE_CHANNEL_PATH_RE = /^\/(?:@[^/?#]+|channel\/[^/?#]+|c\/[^/?#]+|user\/[^/?#]+)/i;
+
+const EXCLUDED_CHANNEL_ANCESTOR_SELECTOR = [
+  '[hidden]',
+  'ytd-browse',
+  'ytd-playlist-panel-renderer',
+  'ytd-playlist-header-renderer',
+  'ytd-playlist-sidebar-renderer',
+  'ytd-miniplayer',
+  'ytd-guide-renderer',
+  'ytd-ad-slot-renderer',
+  '#player-ads',
+  '#comments',
+  '#related',
+  '#ytwh-pickup-shelf'
+].join(', ');
+
+const WATCH_OWNER_CONTAINER_SELECTORS = [
+  'ytd-watch-metadata #owner ytd-video-owner-renderer',
+  'ytd-watch-metadata #owner',
+  'ytd-watch-metadata ytd-video-owner-renderer',
+  'ytd-watch-metadata #upload-info',
+  'ytd-video-secondary-info-renderer ytd-video-owner-renderer',
+  'ytd-video-secondary-info-renderer #top-row'
+];
+
+const WATCH_OWNER_LINK_SELECTORS = [
+  'ytd-channel-name#channel-name a, ytd-channel-name a, #channel-name a, #upload-info ytd-channel-name a',
+  'a[href*="/@"], a[href*="/channel/"], a[href*="/c/"], a[href*="/user/"]'
+];
+
+const WATCH_OWNER_TEXT_SELECTORS = [
+  'ytd-channel-name #text-container a',
+  'ytd-channel-name #text',
+  'ytd-channel-name yt-formatted-string',
+  '#channel-name #text',
+  'ytd-channel-name'
+];
+
+const normalizeChannelUrl = (href) => {
+  const raw = typeof href === 'string' ? href.trim() : '';
+  if (!raw) return '';
   try {
-    const jsonLd = document.querySelector('script[type="application/ld+json"]');
-    if (jsonLd) {
-      const data = JSON.parse(jsonLd.textContent);
-      if (data.author?.name) return data.author.name;
-      if (data.itemListElement?.[0]?.item?.author?.name) return data.itemListElement[0].item.author.name;
-    }
-  } catch { /* ignore */ }
-  
-  return '';
+    const url = new URL(raw, 'https://www.youtube.com');
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+    if (!YOUTUBE_HOST_RE.test(url.hostname)) return '';
+    if (!YOUTUBE_CHANNEL_PATH_RE.test(url.pathname)) return '';
+    return `https://www.youtube.com${url.pathname}`;
+  } catch {
+    return '';
+  }
 };
 
-const getChannelUrl = () => {
-  // Target the video owner's channel link specifically
-  let channelLink = document.querySelector(
-    'ytd-channel-name a, ' +
-    '#channel-name a, ' +
-    'a[href*="/@"][class*="channel"], ' +
-    'a[href*="/channel/"][class*="channel"]'
-  );
-  
-  if (channelLink) {
-    const href = channelLink.getAttribute('href');
-    if (href) {
-      return href.startsWith('http') ? href : `https://www.youtube.com${href}`;
+const getCleanElementText = (element) => {
+  if (!element) return '';
+  // Avoid concatenating nested Polymer tooltip or verification-badge text inside ytd-channel-name.
+  if (typeof element.matches === 'function' && element.matches('ytd-channel-name')) {
+    const inner = element.querySelector('#text-container, #text, yt-formatted-string');
+    if (inner) {
+      const innerText = (inner.textContent || '').trim();
+      if (innerText) return innerText;
+    }
+    if (typeof element.cloneNode === 'function') {
+      const clone = element.cloneNode(true);
+      clone.querySelectorAll('tp-yt-paper-tooltip, ytd-badge-supported-renderer').forEach((node) => node.remove());
+      const stripped = (clone.textContent || '').trim();
+      if (stripped) return stripped;
     }
   }
-  
-  // Fallback from metadata
-  try {
-    const jsonLd = document.querySelector('script[type="application/ld+json"]');
-    if (jsonLd) {
-      const data = JSON.parse(jsonLd.textContent);
-      if (data.author?.url) return data.author.url;
-    }
-  } catch { /* ignore */ }
-  
-  return '';
+  return (element.textContent || '').trim()
+    || (element.getAttribute('title') || '').trim()
+    || (element.getAttribute('aria-label') || '').trim();
 };
 
-const _doSaveProgressInternal = (watchedThreshold = 95, generation = recordingGeneration, sampleAt = Date.now()) => {
-  if (ghostModeActive || generation !== recordingGeneration) return;
-  const video = document.querySelector('video');
+const isValidWatchOwnerElement = (element) =>
+  Boolean(element) && !element.closest(EXCLUDED_CHANNEL_ANCESTOR_SELECTOR);
+
+const extractChannelFromContainer = (container, linkSelectors, textSelectors, requireValidOwner = false) => {
+  if (!container) return null;
+  let fallbackUrl = '';
+
+  for (const selector of linkSelectors) {
+    const links = container.querySelectorAll(selector);
+    for (const link of links) {
+      if (link.closest('[hidden]')) continue;
+      if (requireValidOwner && !isValidWatchOwnerElement(link)) continue;
+
+      const url = normalizeChannelUrl(link.getAttribute('href') || '');
+      if (url && !fallbackUrl) fallbackUrl = url;
+
+      const text = getCleanElementText(link);
+      if (text && text.length < 200) {
+        return { channel: text, channelUrl: url || fallbackUrl };
+      }
+    }
+  }
+
+  for (const selector of textSelectors) {
+    const elements = container.querySelectorAll(selector);
+    for (const element of elements) {
+      if (element.closest('[hidden]')) continue;
+      if (requireValidOwner && !isValidWatchOwnerElement(element)) continue;
+
+      const text = getCleanElementText(element);
+      if (text && text.length < 200) {
+        return { channel: text, channelUrl: fallbackUrl };
+      }
+    }
+  }
+
+  return null;
+};
+
+const getChannelFromWatchRoot = (videoId) => {
+  const watchRoots = [...document.querySelectorAll('ytd-watch-flexy, ytd-watch-grid')]
+    .filter((root) => !root.closest('[hidden]'));
+  if (!watchRoots.length) return null;
+
+  let activeRoot = watchRoots[0];
+  if (videoId) {
+    const matchingRoot = watchRoots.find((root) => root.getAttribute('video-id') === videoId);
+    const untaggedRoot = watchRoots.find((root) => !root.hasAttribute('video-id'));
+    activeRoot = matchingRoot || untaggedRoot || null;
+    // Watch page DOM still reflects the previous video during an SPA transition.
+    if (!activeRoot) return { channel: '', channelUrl: '', stale: true };
+  }
+
+  for (const selector of WATCH_OWNER_CONTAINER_SELECTORS) {
+    const containers = activeRoot.querySelectorAll(selector);
+    for (const container of containers) {
+      if (!isValidWatchOwnerElement(container)) continue;
+      const extracted = extractChannelFromContainer(
+        container,
+        WATCH_OWNER_LINK_SELECTORS,
+        WATCH_OWNER_TEXT_SELECTORS,
+        true
+      );
+      if (extracted?.channel) return extracted;
+    }
+  }
+
+  return { channel: '', channelUrl: '' };
+};
+
+const getChannelFromPlayerResponse = (videoId) => {
+  if (!videoId) return null;
+  const response = getPlayerResponse();
+  const videoDetails = response?.videoDetails;
+  if (!videoDetails || videoDetails.videoId !== videoId) return null;
+
+  const microformat = response?.microformat?.playerMicroformatRenderer;
+  const channel = String(videoDetails.author || microformat?.ownerChannelName || '').trim();
+  if (!channel) return null;
+
+  const profileUrl = normalizeChannelUrl(microformat?.ownerProfileUrl || '');
+  const channelId = typeof videoDetails.channelId === 'string' ? videoDetails.channelId.trim() : '';
+  const channelUrl = profileUrl || (channelId ? `https://www.youtube.com/channel/${encodeURIComponent(channelId)}` : '');
+  return { channel, channelUrl };
+};
+
+const getChannelFromMicrodata = (videoId) => {
+  if (!videoId) return null;
+
+  const videoObjects = document.querySelectorAll('[itemscope][itemtype*="VideoObject"]');
+  for (const container of videoObjects) {
+    if (!isValidWatchOwnerElement(container)) continue;
+    const idMeta = container.querySelector('meta[itemprop="identifier"], meta[itemprop="videoId"]');
+    if (!idMeta || (idMeta.getAttribute('content') || '').trim() !== videoId) continue;
+
+    const nameEl = container.querySelector('[itemprop="author"] [itemprop="name"]');
+    const channel = (nameEl?.getAttribute('content') || nameEl?.textContent || '').trim();
+    if (!channel) continue;
+
+    const urlEl = container.querySelector('[itemprop="author"] [itemprop="url"]');
+    const rawUrl = urlEl?.getAttribute('href') || urlEl?.getAttribute('content') || '';
+    const channelId = (container.querySelector('meta[itemprop="channelId"]')?.getAttribute('content') || '').trim();
+    const channelUrl = normalizeChannelUrl(rawUrl)
+      || (channelId ? `https://www.youtube.com/channel/${encodeURIComponent(channelId)}` : '');
+    return { channel, channelUrl };
+  }
+
+  const jsonLdScripts = document.querySelectorAll('script[type="application/ld+json"]');
+  for (const script of jsonLdScripts) {
+    try {
+      const parsed = JSON.parse(script.textContent || '');
+      const entries = Array.isArray(parsed)
+        ? parsed
+        : (Array.isArray(parsed?.['@graph']) ? parsed['@graph'] : [parsed]);
+
+      for (const entry of entries) {
+        if (!entry || typeof entry !== 'object') continue;
+        const type = entry['@type'];
+        const isVideoObject = type === 'VideoObject'
+          || (Array.isArray(type) && type.includes('VideoObject'));
+        if (!isVideoObject) continue;
+
+        const matchesVideoId = entry.identifier === videoId
+          || extractYoutubeVideoId(entry.embedUrl || '') === videoId
+          || extractYoutubeVideoId(entry.url || '') === videoId
+          || extractYoutubeVideoId(entry['@id'] || '') === videoId;
+        if (!matchesVideoId) continue;
+
+        const author = Array.isArray(entry.author) ? entry.author[0] : entry.author;
+        const channel = String(author?.name || '').trim();
+        if (!channel) continue;
+
+        const channelUrl = normalizeChannelUrl(author?.url || '');
+        return { channel, channelUrl };
+      }
+    } catch { /* ignore malformed JSON-LD */ }
+  }
+
+  return null;
+};
+
+const getWatchChannelInfo = (videoId = new URLSearchParams(window.location.search).get('v') || '') => {
+  const fromWatchRoot = getChannelFromWatchRoot(videoId);
+  if (fromWatchRoot?.channel) return fromWatchRoot;
+
+  const fromPlayer = getChannelFromPlayerResponse(videoId);
+  if (fromPlayer?.channel) return fromPlayer;
+
+  const fromMicrodata = getChannelFromMicrodata(videoId);
+  if (fromMicrodata?.channel) return fromMicrodata;
+
+  // Standalone fallback when no watch root wrapper exists (e.g. minimal DOM).
+  if (!fromWatchRoot && !document.querySelector('ytd-watch-flexy, ytd-watch-grid')) {
+    for (const selector of [...WATCH_OWNER_CONTAINER_SELECTORS, 'ytd-video-owner-renderer']) {
+      const containers = document.querySelectorAll(selector);
+      for (const container of containers) {
+        if (!isValidWatchOwnerElement(container)) continue;
+        const extracted = extractChannelFromContainer(
+          container,
+          WATCH_OWNER_LINK_SELECTORS,
+          WATCH_OWNER_TEXT_SELECTORS,
+          true
+        );
+        if (extracted?.channel) return extracted;
+      }
+    }
+  }
+
+  return { channel: '', channelUrl: '' };
+};
+
+const getChannelName = (videoId) => getWatchChannelInfo(videoId).channel;
+
+const getChannelUrl = (videoId) => getWatchChannelInfo(videoId).channelUrl;
+
+const _doSaveProgressInternal = (watchedThreshold = cachedWatchedThreshold, generation = recordingGeneration, sampleAt = Date.now()) => {
+  if (ghostModeActive || generation !== recordingGeneration || suspendAdTracking()) return;
+  const video = getWatchVideo();
   const videoId = new URLSearchParams(window.location.search).get('v');
   if (!video || !videoId) return;
+  if (isWatchRootStale(videoId)) return;
+  if (typeof video.readyState === 'number' && video.readyState < 1) return;
   if (ghostExitBaseline?.videoId === videoId && !ghostExitBaseline.observedPlayback) return;
 
-  const streamState = getVideoStreamState();
+  const streamState = getVideoStreamState(videoId);
   const isLive = streamState === 'live';
   const duration = Number.isFinite(video.duration) ? video.duration : 0;
   const currentTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
@@ -212,7 +549,7 @@ const _doSaveProgressInternal = (watchedThreshold = 95, generation = recordingGe
   const rewatch = rewatchingVideoId === videoId;
   const sample = {
     videoId,
-    title: document.title.replace(/^\(\d+\)\s/, '').replace(' - YouTube', ''),
+    title: getWatchTitle(videoId),
     channel: getChannelName(),
     channelUrl: getChannelUrl(),
     currentTime: Math.floor(currentTime),
@@ -227,9 +564,11 @@ const _doSaveProgressInternal = (watchedThreshold = 95, generation = recordingGe
     ghostExit: ghostExitBaseline?.videoId === videoId
       ? { token: ghostExitBaseline.token, time: ghostExitBaseline.time } : null
   };
-  // Claim a rewatch completion before another timer or ended event can send it.
-  if (rewatch && !isLive && progress >= watchedThreshold / 100 && !suppressCompletion) {
+  // The threshold and ended event belong to the same completed viewing.
+  if (!isLive && duration > 0 && progress >= watchedThreshold / 100 && !suppressCompletion) {
     rewatchingVideoId = null;
+    completedVideoId = videoId;
+    completedVideoTime = currentTime;
   }
   chrome.runtime.sendMessage({ type: 'idb-record-playback', sample }, (result) => {
     if (result?.video) invalidateHistoryCache();
@@ -237,17 +576,27 @@ const _doSaveProgressInternal = (watchedThreshold = 95, generation = recordingGe
 };
 
 const _doSaveProgress = () => {
-  if (ghostModeActive) return;
+  if (ghostModeActive || suspendAdTracking()) return;
   const generation = recordingGeneration;
   const requestedAt = Date.now();
-  chrome.storage.local.get({ ghostModeActive: false, watchedThreshold: 95 }, (data) => {
+  const requestedVideoId = new URLSearchParams(window.location.search).get('v');
+  const requestedSource = getWatchVideo()?.currentSrc;
+  chrome.storage.local.get({ ghostModeActive: false, watchedThreshold: cachedWatchedThreshold }, (data) => {
+    if (typeof data.watchedThreshold === 'number') cachedWatchedThreshold = data.watchedThreshold;
     if (data.ghostModeActive || ghostModeActive || generation !== recordingGeneration) return;
+    if (new URLSearchParams(window.location.search).get('v') !== requestedVideoId ||
+        getWatchVideo()?.currentSrc !== requestedSource) return;
     _doSaveProgressInternal(data.watchedThreshold, generation, requestedAt);
   });
 };
 
+const saveProgressSync = () => {
+  if (!isWatchPage() || ghostModeActive || suspendAdTracking()) return;
+  _doSaveProgressInternal(cachedWatchedThreshold, recordingGeneration, Date.now());
+};
+
 const recordActiveWatchTime = (video, videoId, streamState) => {
-  if (ghostModeActive) return;
+  if (ghostModeActive || suspendAdTracking()) return;
   const now = Date.now();
   const currentTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
 
@@ -294,7 +643,7 @@ const flushActiveWatchTime = (video, videoId, streamState, resetTracking = true)
     resetRecordingTracking();
     return;
   }
-  if (video && videoId && streamState) {
+  if (video && videoId && streamState && !isAdPlaying()) {
     recordActiveWatchTime(video, videoId, streamState);
   }
 
@@ -322,11 +671,13 @@ const flushActiveWatchTime = (video, videoId, streamState, resetTracking = true)
 };
 
 const saveProgress = () => {
-  if (!isWatchPage() || ghostModeActive) return;
-  const video = document.querySelector('video');
+  if (!isWatchPage() || ghostModeActive || suspendAdTracking()) return;
+  attachVideoLifecycleListeners();
+  const video = getWatchVideo();
   if (!video || video.paused || (document.hidden && !countBackgroundPlayback)) return;
   const videoId = new URLSearchParams(window.location.search).get('v');
-  const streamState = getVideoStreamState();
+  if (isWatchRootStale(videoId)) return;
+  const streamState = getVideoStreamState(videoId);
   if (videoId) recordActiveWatchTime(video, videoId, streamState);
   _doSaveProgress();
 };
@@ -352,7 +703,7 @@ const WATCH_SESSION_SECONDS    = 60;
 let saveProgressTimer = null;
 
 const adjustSaveProgressRate = () => {
-  const video = document.querySelector('video');
+  const video = getWatchVideo();
   const useFastInterval = !!(video && video.duration > 0 && video.duration < SHORT_VIDEO_SECONDS);
 
   clearInterval(saveProgressTimer);
@@ -366,9 +717,21 @@ const adjustSaveProgressRate = () => {
 // recreating the element).
 const attachVideoLifecycleListeners = () => {
   if (!isWatchPage()) return;
-  const video = document.querySelector('video');
+  const video = getWatchVideo();
   if (!video || video.dataset.ytwhTracked) return;
   video.dataset.ytwhTracked = '1';
+
+  const detectReplay = () => {
+    if (!isWatchPage() || ghostModeActive || suspendAdTracking()) return;
+    const videoId = new URLSearchParams(window.location.search).get('v');
+    // A tail replay or pause/resume must not credit another full viewing.
+    // timeupdate also covers YouTube's loop mode, which may omit ended/play.
+    if (videoId && completedVideoId === videoId && video.duration > 0 &&
+        video.currentTime < completedVideoTime && video.currentTime / video.duration < 0.1) {
+      rewatchingVideoId = videoId;
+      completedVideoId = null;
+    }
+  };
 
   if (!ghostModeActive && !video.paused && isLiveStream()) {
     liveTrackingVideoId = new URLSearchParams(window.location.search).get('v');
@@ -379,39 +742,58 @@ const attachVideoLifecycleListeners = () => {
   // for the next periodic tick. Critical for very short videos that
   // can start and finish between ticks.
   video.addEventListener('ended', () => {
-    if (ghostModeActive) return;
+    if (!isWatchPage() || ghostModeActive || suspendAdTracking()) return;
     const videoId = new URLSearchParams(window.location.search).get('v');
-    flushActiveWatchTime(video, videoId, getVideoStreamState());
-    completedVideoId = new URLSearchParams(window.location.search).get('v');
+    flushActiveWatchTime(video, videoId, getVideoStreamState(videoId));
     saveProgressImmediate();
   });
   video.addEventListener('pause', () => {
     const videoId = new URLSearchParams(window.location.search).get('v');
-    flushActiveWatchTime(video, videoId, getVideoStreamState());
+    flushActiveWatchTime(video, videoId, getVideoStreamState(videoId));
+    if (isWatchPage() && !ghostModeActive && !isAdPlaying() && !video.ended && video.currentTime > 0) {
+      saveProgressImmediate();
+    }
   });
   video.addEventListener('play', () => {
-    if (ghostModeActive) return;
+    if (ghostModeActive || suspendAdTracking()) return;
     const videoId = new URLSearchParams(window.location.search).get('v');
     if (ghostExitBaseline?.videoId === videoId && video.currentTime < ghostExitBaseline.time) {
       ghostExitBaseline.time = 0;
       ghostExitBaseline.progress = 0;
     }
     if (ghostExitBaseline?.videoId === videoId && !ghostExitBaseline.observedPlayback) {
-      recordActiveWatchTime(video, videoId, getVideoStreamState());
+      recordActiveWatchTime(video, videoId, getVideoStreamState(videoId));
     }
     if (isLiveStream()) {
       liveTrackingVideoId = videoId;
       liveLastSampleAt = Date.now();
     }
-    if (videoId && completedVideoId === videoId) {
-      rewatchingVideoId = videoId;
-      completedVideoId = null;
+    detectReplay();
+  });
+  video.addEventListener('timeupdate', detectReplay);
+  video.addEventListener('seeked', () => {
+    const videoId = new URLSearchParams(window.location.search).get('v');
+    if (videoId && watchTrackingVideoId === videoId && watchLastSampleAt > 0 && Number.isFinite(video.currentTime)) {
+      watchLastCurrentTime = video.currentTime;
+      watchLastSampleAt = Date.now();
     }
+    detectReplay();
   });
 
-  // Re-evaluate the polling rate whenever a new video's duration
-  // becomes known (fires again on every src change, not just once).
-  video.addEventListener('loadedmetadata', adjustSaveProgressRate);
+  // Re-evaluate the polling rate and retry resume whenever a new video's
+  // metadata becomes available (fires again on every src change).
+  video.addEventListener('loadedmetadata', () => {
+    adjustSaveProgressRate();
+    if (typeof resumeVideo === 'function') resumeVideo();
+  });
+
+  const player = document.getElementById('movie_player');
+  if (player && (!player.dataset || !player.dataset.ytwhAdObserved)) {
+    if (player.dataset) player.dataset.ytwhAdObserved = '1';
+    new MutationObserver(() => {
+      if (!suspendAdTracking() && typeof resumeVideo === 'function') resumeVideo();
+    }).observe(player, { attributes: true, attributeFilter: ['class'] });
+  }
 
   adjustSaveProgressRate();
 };
@@ -477,11 +859,30 @@ const THUMBNAIL_RENDERERS = [
   'ytd-compact-video-renderer',
   'ytd-reel-item-renderer',
   'ytd-rich-grid-media',
-  'ytd-rich-shelf-renderer',
-  'ytd-section-list-renderer',
   'ytd-video-list-item-renderer',
+  'ytd-playlist-video-renderer',
   'yt-lockup-view-model'
 ];
+
+const PLAYLIST_CARD_SELECTOR = [
+  'ytd-playlist-renderer',
+  'ytd-grid-playlist-renderer',
+  'ytd-compact-playlist-renderer',
+  'ytd-radio-renderer'
+].join(', ');
+
+const PLAYLIST_CARD_CHILD_SELECTOR = [
+  PLAYLIST_CARD_SELECTOR,
+  'yt-collection-thumbnail-view-model',
+  'yt-collections-stack',
+  'ytd-playlist-thumbnail',
+  'ytd-thumbnail-overlay-side-panel-renderer',
+  'a[href*="/playlist?list="]'
+].join(', ');
+
+const isPlaylistCardRenderer = (renderer) => Boolean(
+  renderer && (renderer.matches(PLAYLIST_CARD_SELECTOR) || renderer.querySelector(PLAYLIST_CARD_CHILD_SELECTOR))
+);
 
 const clearThumbnailBadges = () => {
   document.querySelectorAll('.ytwh-resume-badge, .ytwh-watched-badge, .ytwh-watch-menu-wrap').forEach(el => el.remove());
@@ -625,27 +1026,29 @@ const getRendererTitle = (renderer, link) => {
   return '';
 };
 
-const getRendererChannel = (renderer) => {
-  const channelLink = renderer.querySelector(
-    'ytd-channel-name a, #channel-name a, .yt-lockup-byline-view-model a, a[href*="/@"], a[href*="/channel/"]'
-  );
-  if (channelLink) {
-    const text = channelLink.textContent.trim() || channelLink.getAttribute('title') || channelLink.getAttribute('aria-label');
-    if (text && text.trim()) return text.trim();
-  }
-  return '';
-};
+const RENDERER_CHANNEL_LINK_SELECTORS = [
+  '#byline-container ytd-channel-name a, ytd-channel-name a, #channel-name a',
+  '.yt-lockup-byline-view-model a, .yt-content-metadata-view-model__metadata-row a, .ytContentMetadataViewModelMetadataRow a',
+  'a[href*="/@"], a[href*="/channel/"], a[href*="/c/"], a[href*="/user/"]'
+];
 
-const getRendererChannelUrl = (renderer) => {
-  const channelLink = renderer.querySelector(
-    'ytd-channel-name a, #channel-name a, .yt-lockup-byline-view-model a, a[href*="/@"], a[href*="/channel/"]'
-  );
-  if (channelLink) {
-    const href = channelLink.getAttribute('href');
-    if (href) return href.startsWith('http') ? href : `https://www.youtube.com${href}`;
-  }
-  return '';
-};
+const RENDERER_CHANNEL_TEXT_SELECTORS = [
+  '#byline-container ytd-channel-name #text',
+  'ytd-channel-name #text',
+  '#channel-name #text',
+  'ytd-channel-name yt-formatted-string',
+  '.yt-lockup-byline-view-model',
+  '.yt-content-metadata-view-model__metadata-row',
+  '.ytContentMetadataViewModelMetadataRow'
+];
+
+const getRendererChannelInfo = (renderer) =>
+  extractChannelFromContainer(renderer, RENDERER_CHANNEL_LINK_SELECTORS, RENDERER_CHANNEL_TEXT_SELECTORS)
+  || { channel: '', channelUrl: '' };
+
+const getRendererChannel = (renderer) => getRendererChannelInfo(renderer).channel;
+
+const getRendererChannelUrl = (renderer) => getRendererChannelInfo(renderer).channelUrl;
 
 /**
  * toggleWatchedForVideo()
@@ -739,11 +1142,15 @@ const tagThumbnails = () => {
       const historyMap = new Map(videos.map((v) => [v.videoId, v]));
 
       // Target video renderer elements — covers all page layouts including
-      // channel pages, subscriptions, and recommendations.
-      const renderers = document.querySelectorAll(THUMBNAIL_RENDERERS.join(', '));
+      // channel pages, subscriptions, playlists, and recommendations.
+      const rendererSelector = THUMBNAIL_RENDERERS.join(', ');
+      const renderers = document.querySelectorAll(rendererSelector);
 
       renderers.forEach((renderer) => {
         if (renderer.hasAttribute(BADGE_ATTR)) return;
+        if (renderer.closest('[hidden]')) return;
+        if (renderer.querySelector(rendererSelector)) return;
+        if (isPlaylistCardRenderer(renderer)) return;
 
         // Find the first watch link to extract the video ID.
         const link = [...renderer.querySelectorAll('a[href*="/watch"]')]
@@ -1381,7 +1788,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     ghostModeActive = Boolean(changes.ghostModeActive.newValue);
     // Discard the partial buffer at either boundary; never credit ghost time.
     resetRecordingTracking();
-    const video = document.querySelector('video');
+    const video = getWatchVideo();
     const videoId = new URLSearchParams(window.location.search).get('v');
     ghostExitBaseline = !ghostModeActive && video && videoId
       ? {
@@ -1393,7 +1800,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
       }
       : null;
     if (ghostExitBaseline && !video.paused && (!document.hidden || countBackgroundPlayback)) {
-      const streamState = getVideoStreamState();
+      const streamState = getVideoStreamState(videoId);
       recordActiveWatchTime(video, videoId, streamState);
       if (streamState === 'live') {
         liveTrackingVideoId = videoId;
@@ -1408,12 +1815,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
     updateShelfState();
   }
 
+  if (changes.watchedThreshold && typeof changes.watchedThreshold.newValue === 'number') {
+    cachedWatchedThreshold = changes.watchedThreshold.newValue;
+  }
+
   if (changes.countBackgroundPlayback) {
     countBackgroundPlayback = Boolean(changes.countBackgroundPlayback.newValue);
     if (!countBackgroundPlayback && document.hidden) {
-      const video = document.querySelector('video');
+      const video = getWatchVideo();
       const videoId = new URLSearchParams(window.location.search).get('v');
-      flushActiveWatchTime(video, videoId, getVideoStreamState());
+      flushActiveWatchTime(video, videoId, getVideoStreamState(videoId));
     }
   }
 
@@ -1440,6 +1851,10 @@ const observer = new MutationObserver(() => {
     shelfCapacity = SHELF_PAGE_SIZE;
     closeShelfMenu();
     flushActiveWatchTime(null, watchTrackingVideoId, watchTrackingState);
+    resumeAppliedVideoId = null;
+    resumePendingVideoId = null;
+    rewatchingVideoId = null;
+    completedVideoId = null;
     if (!isWatchPage() || new URLSearchParams(window.location.search).get('v') !== ghostExitBaseline?.videoId) {
       ghostExitBaseline = null;
     }
@@ -1459,14 +1874,29 @@ const observer = new MutationObserver(() => {
   const shelf = document.getElementById(PICKUP_SHELF_ID);
   if (shelfEligibleVideos.length && (location.pathname === '/' || location.pathname === '/feed/subscriptions') &&
       (!shelf || shelf.parentElement !== getShelfContainer())) scheduleShelfUpdate();
+  if (isWatchPage()) {
+    attachVideoLifecycleListeners();
+  }
   debouncedTagThumbnails();
 });
 observer.observe(document.body, { childList: true, subtree: true });
+// Save the outgoing watch video before YouTube mutates the URL and swaps the player source.
+document.addEventListener('yt-navigate-start', () => {
+  if (!isWatchPage()) return;
+  const video = getWatchVideo();
+  const videoId = new URLSearchParams(window.location.search).get('v');
+  flushActiveWatchTime(video, videoId, getVideoStreamState(videoId));
+  saveProgressSync();
+});
 // Some SPA transitions only change attributes on retained page elements.
 document.addEventListener('yt-navigate-finish', () => {
   shelfCapacity = SHELF_PAGE_SIZE;
   checkRedirects();
   updateShelfState();
+  if (isWatchPage()) {
+    attachVideoLifecycleListeners();
+    resumeVideo();
+  }
 });
 
 //  Backup Reminder Banner 
@@ -1664,26 +2094,28 @@ setTimeout(attachVideoLifecycleListeners, 1500);
 adjustSaveProgressRate();
 setTimeout(tagThumbnails, 2000);
 checkBackupReminder();
-chrome.storage.local.get({ countBackgroundPlayback: false }, (data) => {
+chrome.storage.local.get({ countBackgroundPlayback: false, watchedThreshold: 95 }, (data) => {
   countBackgroundPlayback = Boolean(data.countBackgroundPlayback);
+  if (typeof data.watchedThreshold === 'number') cachedWatchedThreshold = data.watchedThreshold;
 });
 
 // Save progress on tab close, navigation, or visibility change
 window.addEventListener('beforeunload', () => {
-  const video = document.querySelector('video');
+  const video = getWatchVideo();
   const videoId = new URLSearchParams(window.location.search).get('v');
-  flushActiveWatchTime(video, videoId, getVideoStreamState());
-  saveProgressImmediate();
+  flushActiveWatchTime(video, videoId, getVideoStreamState(videoId));
+  saveProgressSync();
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && !countBackgroundPlayback) {
-    const video = document.querySelector('video');
+    const video = getWatchVideo();
     const videoId = new URLSearchParams(window.location.search).get('v');
-    flushActiveWatchTime(video, videoId, getVideoStreamState());
-    saveProgressImmediate();
+    flushActiveWatchTime(video, videoId, getVideoStreamState(videoId));
+    saveProgressSync();
   }
 });
 window.addEventListener('popstate', () => {
+  // popstate fires after location.search has already switched to the target URL,
+  // while <video> and document.title still hold the outgoing video's state.
   flushActiveWatchTime(null, watchTrackingVideoId, watchTrackingState);
-  saveProgressImmediate();
 });

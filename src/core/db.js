@@ -611,11 +611,11 @@ function db_recordPlayback(sample) {
         const record = {
           ...existing,
           videoId: sample.videoId,
-          title: sample.title,
+          title: sample.title || existing?.title || '',
           channel: sample.channel || existing?.channel || '',
           channelUrl: sample.channelUrl || existing?.channelUrl || '',
           time: isLive ? (existing?.live ? Math.max(0, existing.time || 0) : 0) + sample.liveWatchDelta : sample.currentTime,
-          duration: isLive ? 0 : sample.duration,
+          duration: isLive ? 0 : (sample.duration || existing?.duration || 0),
           watched,
           watchCount: getWatchCount(existing || {}) + (completed ? 1 : 0),
           live: isLive ? true : undefined,

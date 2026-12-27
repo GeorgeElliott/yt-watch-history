@@ -113,3 +113,310 @@ test('thumbnail action creates an unseen video without recording a viewing', asy
     await extension.close();
   }
 });
+
+test('playlist watch page records the real video creator instead of the playlist creator', async () => {
+  test.setTimeout(60000);
+  const extension = await launchExtension();
+  try {
+    const options = await extension.context.newPage();
+    await options.goto(`chrome-extension://${extension.extensionId}/options.html`);
+
+    const samples = 8000 * 3;
+    const wav = Buffer.alloc(44 + samples);
+    wav.write('RIFF', 0); wav.writeUInt32LE(36 + samples, 4); wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28);
+    wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write('data', 36);
+    wav.writeUInt32LE(samples, 40); wav.fill(128, 44);
+
+    const body = `<!doctype html><html><head><title>Playlist Video - YouTube</title></head><body>
+      <ytd-page-manager>
+        <ytd-browse page-subtype="playlist" hidden>
+          <ytd-playlist-header-renderer>
+            <ytd-channel-name id="channel-name"><a href="/@playlist-curator">Playlist Curator</a></ytd-channel-name>
+          </ytd-playlist-header-renderer>
+        </ytd-browse>
+        <ytd-watch-flexy video-id="playlist-vid">
+          <div id="secondary">
+            <ytd-playlist-panel-renderer id="playlist">
+              <div id="publisher-container">
+                <ytd-channel-name><a href="/@playlist-curator">Playlist Curator</a></ytd-channel-name>
+              </div>
+            </ytd-playlist-panel-renderer>
+          </div>
+          <div id="primary">
+            <video muted src="data:audio/wav;base64,${wav.toString('base64')}"></video>
+            <ytd-watch-metadata>
+              <div id="owner">
+                <ytd-video-owner-renderer>
+                  <a href="/@real-video-creator"></a>
+                  <ytd-channel-name id="channel-name">
+                    <div id="text-container"><yt-formatted-string id="text"><a href="/@real-video-creator">Real Video Creator</a></yt-formatted-string></div>
+                  </ytd-channel-name>
+                </ytd-video-owner-renderer>
+              </div>
+            </ytd-watch-metadata>
+          </div>
+        </ytd-watch-flexy>
+      </ytd-page-manager>
+    </body></html>`;
+
+    await extension.context.route('https://www.youtube.com/**', (route) => route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body
+    }));
+
+    const page = await extension.context.newPage();
+    await page.goto('https://www.youtube.com/watch?v=playlist-vid&list=WL');
+    await page.waitForTimeout(2000);
+    await page.locator('video').evaluate(async (video) => {
+      await video.play();
+      video.currentTime = 2.99;
+      video.dispatchEvent(new Event('ended'));
+    });
+
+    await expect.poll(() => options.evaluate(() => db_getVideoById('playlist-vid'))).toMatchObject({
+      videoId: 'playlist-vid',
+      title: 'Playlist Video',
+      channel: 'Real Video Creator',
+      channelUrl: 'https://www.youtube.com/@real-video-creator',
+      watched: true
+    });
+  } finally {
+    await extension.close();
+  }
+});
+
+test('playlist pages tag individual video rows with real creators and skip playlist cards', async () => {
+  const extension = await launchExtension();
+  try {
+    const options = await extension.context.newPage();
+    await options.goto(`chrome-extension://${extension.extensionId}/options.html`);
+
+    const playlistPageHtml = `<!doctype html><html><body>
+      <ytd-browse page-subtype="playlist">
+        <ytd-playlist-header-renderer>
+          <ytd-channel-name id="channel-name"><a href="/@watch-later-owner">Watch Later Owner</a></ytd-channel-name>
+        </ytd-playlist-header-renderer>
+        <ytd-section-list-renderer>
+          <ytd-playlist-video-renderer id="wl-video-row">
+            <a id="thumbnail" href="/watch?v=wl-real-video&list=WL&index=1"><ytd-thumbnail style="display:block;width:160px;height:90px;"></ytd-thumbnail></a>
+            <a id="video-title" href="/watch?v=wl-real-video&list=WL&index=1" title="Real WL Video">Real WL Video</a>
+            <div id="byline-container">
+              <ytd-channel-name id="channel-name"><a href="/@real-wl-creator">Real WL Creator</a></ytd-channel-name>
+            </div>
+          </ytd-playlist-video-renderer>
+          <yt-lockup-view-model id="curated-playlist-card">
+            <a href="/watch?v=playlist-first-vid&list=PLcurated"><yt-collection-thumbnail-view-model style="display:block;width:160px;height:90px;"></yt-collection-thumbnail-view-model></a>
+            <a href="/@curated-owner">Curated Owner</a>
+            <a href="/playlist?list=PLcurated">View full playlist</a>
+          </yt-lockup-view-model>
+        </ytd-section-list-renderer>
+      </ytd-browse>
+    </body></html>`;
+
+    await extension.context.route('https://www.youtube.com/**', (route) => route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: playlistPageHtml
+    }));
+
+    const page = await extension.context.newPage();
+    await page.goto('https://www.youtube.com/playlist?list=WL');
+
+    const row = page.locator('#wl-video-row');
+    await expect(row.locator('.ytwh-watch-menu-btn')).toBeVisible();
+    await expect(page.locator('#curated-playlist-card .ytwh-watch-menu-btn')).toHaveCount(0);
+
+    await row.locator('.ytwh-watch-menu-btn').click();
+    await row.locator('.ytwh-watch-menu-item').click();
+
+    await expect.poll(() => options.evaluate(() => db_getVideoById('wl-real-video'))).toMatchObject({
+      videoId: 'wl-real-video',
+      title: 'Real WL Video',
+      channel: 'Real WL Creator',
+      channelUrl: 'https://www.youtube.com/@real-wl-creator',
+      watched: true
+    });
+  } finally {
+    await extension.close();
+  }
+});
+
+test('normal video after stale live response ignores hidden trailer video and popstate never corrupts target video', async () => {
+  test.setTimeout(60000);
+  const extension = await launchExtension();
+  try {
+    const options = await extension.context.newPage();
+    await options.goto(`chrome-extension://${extension.extensionId}/options.html`);
+    await seedVideo(options, {
+      videoId: 'back-target-vid',
+      title: 'Original Target Title',
+      channel: 'Target Creator',
+      time: 15,
+      duration: 200,
+      watched: false
+    });
+
+    const samples = 8000 * 3;
+    const wav = Buffer.alloc(44 + samples);
+    wav.write('RIFF', 0); wav.writeUInt32LE(36 + samples, 4); wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28);
+    wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write('data', 36);
+    wav.writeUInt32LE(samples, 40); wav.fill(128, 44);
+    const audioUrl = `data:audio/wav;base64,${wav.toString('base64')}`;
+
+    const staleLivePayload = JSON.stringify({
+      videoDetails: { videoId: 'old-live-stream', isLiveContent: true, title: 'Old Live Stream', author: 'Live Host' },
+      microformat: { playerMicroformatRenderer: { liveBroadcastDetails: { isLiveNow: true } } }
+    });
+
+    const body = `<!doctype html><html><head><title>YouTube</title>
+      <script>var ytInitialPlayerResponse = ${staleLivePayload}; if (false) { ({ a: 1 }); }</script>
+      </head><body>
+      <ytd-page-manager>
+        <ytd-browse hidden>
+          <ytd-channel-video-player-renderer>
+            <video id="hidden-trailer" muted src="${audioUrl}"></video>
+          </ytd-channel-video-player-renderer>
+        </ytd-browse>
+        <ytd-watch-flexy video-id="normal-spa-vid">
+          <div id="movie_player">
+            <video id="main-watch-video" class="html5-main-video" muted src="${audioUrl}"></video>
+          </div>
+          <ytd-watch-metadata>
+            <h1><yt-formatted-string>Actual Normal Video</yt-formatted-string></h1>
+            <div id="owner">
+              <ytd-video-owner-renderer>
+                <ytd-channel-name id="channel-name"><a href="/@normal-creator">Normal Creator</a></ytd-channel-name>
+              </ytd-video-owner-renderer>
+            </div>
+          </ytd-watch-metadata>
+        </ytd-watch-flexy>
+      </ytd-page-manager>
+    </body></html>`;
+
+    await extension.context.route('https://www.youtube.com/**', (route) => route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body
+    }));
+
+    const page = await extension.context.newPage();
+    await page.goto('https://www.youtube.com/watch?v=normal-spa-vid');
+    await page.waitForTimeout(2000);
+
+    await page.locator('#main-watch-video').evaluate(async (video) => {
+      await video.play();
+      video.currentTime = 2;
+      document.dispatchEvent(new Event('yt-navigate-start'));
+    });
+
+    await expect.poll(() => options.evaluate(() => db_getVideoById('normal-spa-vid'))).toMatchObject({
+      videoId: 'normal-spa-vid',
+      title: 'Actual Normal Video',
+      channel: 'Normal Creator',
+      channelUrl: 'https://www.youtube.com/@normal-creator',
+      time: 2,
+      duration: 3
+    });
+    const savedNormal = await options.evaluate(() => db_getVideoById('normal-spa-vid'));
+    expect(savedNormal.live).toBeUndefined();
+
+    // Simulate browser Back (popstate) while <video> still holds normal-spa-vid at the end.
+    await page.evaluate(() => {
+      const video = document.getElementById('main-watch-video');
+      video.currentTime = 2.99;
+      history.pushState({}, '', '/watch?v=back-target-vid');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await page.waitForTimeout(500);
+
+    const targetAfterBack = await options.evaluate(() => db_getVideoById('back-target-vid'));
+    expect(targetAfterBack).toMatchObject({
+      videoId: 'back-target-vid',
+      title: 'Original Target Title',
+      channel: 'Target Creator',
+      time: 15,
+      duration: 200,
+      watched: false
+    });
+  } finally {
+    await extension.close();
+  }
+});
+
+test('resumeVideo respects explicit &t= URL timestamps and db_recordPlayback preserves title/duration', async () => {
+  test.setTimeout(60000);
+  const extension = await launchExtension();
+  try {
+    const options = await extension.context.newPage();
+    await options.goto(`chrome-extension://${extension.extensionId}/options.html`);
+    await seedVideo(options, {
+      videoId: 'timestamp-vid',
+      title: 'Saved Video Title',
+      channel: 'Saved Creator',
+      time: 2,
+      duration: 100,
+      watched: false
+    });
+
+    // Empty title / zero duration playback sample must preserve existing title and duration.
+    const preserved = await options.evaluate(async () => {
+      await db_recordPlayback({
+        videoId: 'timestamp-vid',
+        title: '',
+        channel: '',
+        channelUrl: '',
+        currentTime: 2,
+        duration: 0,
+        progress: 0,
+        streamState: 'normal',
+        watchedThreshold: 95,
+        sampleAt: Date.now(),
+        liveWatchDelta: 0,
+        rewatch: false,
+        suppressCompletion: false
+      });
+      return db_getVideoById('timestamp-vid');
+    });
+    expect(preserved).toMatchObject({ title: 'Saved Video Title', duration: 100 });
+
+    const samples = 8000 * 5;
+    const wav = Buffer.alloc(44 + samples);
+    wav.write('RIFF', 0); wav.writeUInt32LE(36 + samples, 4); wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28);
+    wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write('data', 36);
+    wav.writeUInt32LE(samples, 40); wav.fill(128, 44);
+    const body = `<!doctype html><html><head><title>Saved Video Title - YouTube</title></head><body>
+      <ytd-watch-flexy video-id="timestamp-vid">
+        <div id="movie_player">
+          <video id="main-watch-video" class="html5-main-video" muted src="data:audio/wav;base64,${wav.toString('base64')}"></video>
+        </div>
+      </ytd-watch-flexy>
+    </body></html>`;
+
+    await extension.context.route('https://www.youtube.com/**', (route) => route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body
+    }));
+
+    // With explicit &t=4s, resumeVideo must not overwrite currentTime back to saved 2s.
+    const pageWithT = await extension.context.newPage();
+    await pageWithT.goto('https://www.youtube.com/watch?v=timestamp-vid&t=4s');
+    await pageWithT.waitForTimeout(2000);
+    const timeWithT = await pageWithT.locator('#main-watch-video').evaluate((v) => v.currentTime);
+    expect(timeWithT).toBe(0);
+
+    // Without &t=, resumeVideo resumes to saved 2s.
+    const pageNoT = await extension.context.newPage();
+    await pageNoT.goto('https://www.youtube.com/watch?v=timestamp-vid');
+    await expect.poll(() => pageNoT.locator('#main-watch-video').evaluate((v) => v.currentTime)).toBe(2);
+  } finally {
+    await extension.close();
+  }
+});
