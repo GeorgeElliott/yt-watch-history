@@ -5,6 +5,7 @@ const { launchExtension } = require('../../helpers/extension.js');
 
 const extensionPages = [
   { name: 'history.html', marker: '#version-number' },
+  { name: 'channels.html', marker: '#version-number' },
   { name: 'timeline.html', marker: '#version-number' },
   { name: 'stats.html', marker: '#version-number' },
   { name: 'options.html', marker: '#version-number' },
@@ -36,7 +37,11 @@ test('unpacked extension starts and every page loads', async () => {
           await expect(page.locator('.info-intro')).toContainText('not affiliated with, associated with, or endorsed by Google or YouTube');
           await expect(page.locator('a[href="options.html?highlight=redirects"]')).toHaveText('Show me how');
           await expect(page.locator('a[href="options.html?highlight=backup"]')).toHaveText('Show me how');
+          await expect(page.locator('#report-bug #reveal-email-btn')).toHaveText('Reveal email');
         }
+      }
+      if (name === 'popup.html') {
+        await expect(page.locator('#open-report-bug')).toBeVisible();
       }
       await page.close();
     }

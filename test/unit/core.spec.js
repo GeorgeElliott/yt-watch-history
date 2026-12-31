@@ -1,17 +1,25 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   DEFAULT_SETTINGS,
+  aggregateChannels,
   extractYoutubeVideoId,
   formatDuration,
+  getContactEmail,
   getLegacyWatchSeconds,
   getVideoProgress,
   getVideoThumbnailUrl,
   getVideoUrl,
   getWatchCount,
+  isChannelPinned,
+  isSafeChannelAvatarUrl,
+  isSafeChannelUrl,
   matchesHistorySearchByVideoId,
+  sortChannels,
   toggleWatchedState
 } = require('../../src/core/core.js');
 
@@ -199,5 +207,79 @@ test('first manual completion is independent of the playback threshold', () => {
     assert.equal(result.video.watchCount, 1);
     assert.equal(result.creditedWatch, true);
     assert.equal(getLegacyWatchSeconds(result.video), 0);
+  }
+});
+
+test('isSafeChannelAvatarUrl only permits HTTPS YouTube avatar hosts', () => {
+  assert.equal(isSafeChannelAvatarUrl('https://yt3.ggpht.com/abc=s88-c-k-c0x00ffffff-no-rj'), true);
+  assert.equal(isSafeChannelAvatarUrl('https://yt3.googleusercontent.com/xyz=s176'), true);
+  assert.equal(isSafeChannelAvatarUrl('http://yt3.ggpht.com/abc'), false);
+  assert.equal(isSafeChannelAvatarUrl('https://evil.example/avatar.png'), false);
+  assert.equal(isSafeChannelAvatarUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeChannelUrl('https://www.youtube.com/@demo'), true);
+});
+
+test('aggregateChannels merges name-only and URL-backed records, prefers newest avatar, and sorts by unique videos', () => {
+  const videos = [
+    {
+      videoId: 'v1', title: 'Alpha 1', channel: 'Alpha Creator', channelUrl: 'https://www.youtube.com/@alpha',
+      channelAvatar: 'https://yt3.ggpht.com/alpha-pic=s88', time: 100, duration: 100, watched: true, watchCount: 1, timestamp: 3000
+    },
+    {
+      videoId: 'v2', title: 'Alpha 2', channel: 'Alpha Creator', channelUrl: '',
+      time: 50, duration: 100, watched: false, watchCount: 0, timestamp: 1000
+    },
+    {
+      videoId: 'v3', title: 'Beta 1', channel: 'Beta Creator', channelUrl: 'https://www.youtube.com/@beta',
+      time: 100, duration: 100, watched: true, watchCount: 5, timestamp: 4000
+    },
+    {
+      videoId: 'v4', title: 'No Channel', channel: '', channelUrl: '', time: 10, duration: 50, watched: false, timestamp: 5000
+    }
+  ];
+  const sessions = [
+    { videoId: 'v1', watchedAt: 3000, seconds: 120, streamType: 'normal' },
+    { videoId: 'v3', watchedAt: 4000, seconds: 600, streamType: 'normal' }
+  ];
+
+  const channels = aggregateChannels(videos, sessions);
+  assert.equal(channels.length, 2);
+
+  const byVideos = sortChannels(channels, 'videos');
+  assert.equal(byVideos[0].channel, 'Alpha Creator');
+  assert.equal(byVideos[0].videoCount, 2);
+  assert.equal(byVideos[0].totalWatches, 1);
+  assert.equal(byVideos[0].channelUrl, 'https://www.youtube.com/@alpha');
+  assert.equal(byVideos[0].channelAvatar, 'https://yt3.ggpht.com/alpha-pic=s88');
+  assert.equal(byVideos[0].latestVideoId, 'v1');
+  assert.equal(byVideos[0].watchSeconds, 170);
+
+  const byWatches = sortChannels(channels, 'watches');
+  assert.equal(byWatches[0].channel, 'Beta Creator');
+  assert.equal(byWatches[0].totalWatches, 5);
+  assert.equal(byWatches[0].channelAvatar, '');
+  assert.equal(byWatches[0].latestVideoId, 'v3');
+
+  const byTime = sortChannels(channels, 'time');
+  assert.equal(byTime[0].channel, 'Beta Creator');
+
+  // Pinning matches both canonical urlKey and legacy nameKey.
+  assert.equal(isChannelPinned(byVideos[0], ['url:@alpha']), true);
+  assert.equal(isChannelPinned(byVideos[0], ['name:alpha creator']), true);
+  assert.equal(isChannelPinned(byVideos[0], ['url:@beta']), false);
+});
+
+test('getContactEmail decodes the obfuscated contact address without storing it in plaintext', () => {
+  const email = getContactEmail();
+  assert.match(email, /^[^@\s]+@gmail\.com$/);
+  const filesToCheck = [
+    ...fs.readdirSync('src').filter((f) => /\.(html|js)$/.test(f)).map((f) => path.join('src', f)),
+    ...fs.readdirSync(path.join('src', 'core')).filter((f) => /\.js$/.test(f)).map((f) => path.join('src', 'core', f)),
+    path.join('website', 'js', 'main.js'),
+    path.join('website', 'index.html')
+  ];
+  for (const file of filesToCheck) {
+    const content = fs.readFileSync(file, 'utf8');
+    assert.equal(content.includes(email), false, `Plaintext contact email found in ${file}`);
   }
 });

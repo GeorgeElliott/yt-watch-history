@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <meta charset="UTF-8">
+  <title>WatchHistory for YouTube™ - Channels</title>
+  <link rel="stylesheet" href="shared/theme.css">
+</head>
+
+<body>
+  <!-- Header -->
+  <div class="page-header">
+    <div class="logo">
+      <div class="logo-icon">WHYT</div>
+      <div class="logo-text">WatchHistory <span>for YouTube™</span></div>
+    </div>
+    <nav class="nav-tabs">
+      <a href="history.html" class="nav-tab">History</a>
+      <a href="channels.html" class="nav-tab active">Channels</a>
+      <a href="timeline.html" class="nav-tab">Timeline</a>
+      <a href="stats.html" class="nav-tab">Stats</a>
+      <a href="options.html" class="nav-tab">Options</a>
+      <a href="how-it-works.html" class="nav-tab">How it works</a>
+      <a href="https://www.youtube.com" class="nav-tab" target="_blank" rel="noopener noreferrer">YouTube</a>
+    </nav>
+  </div>
+
+  <!-- Stats -->
+  <div class="stat-bar">
+    <span class="stat-item">Unique Channels: <strong id="stat-channels">0</strong></span>
+    <span class="stat-item">Pinned: <strong id="stat-pinned">0</strong></span>
+    <span class="stat-item">Videos Archived: <strong id="stat-videos">0</strong></span>
+  </div>
+
+  <!-- Search & Filter -->
+  <div class="search-bar">
+    <input type="text" id="search-input" class="input input-search" placeholder="Search channels...">
+    <label class="hide-watched-label">
+      <input type="checkbox" id="pinned-only-toggle">
+      <span>Pinned only</span>
+    </label>
+    <select id="sort-select" class="sort-select" aria-label="Sort channels">
+      <option value="videos">Most viewed videos</option>
+      <option value="watches">Most total watches</option>
+      <option value="time">Most watch time</option>
+      <option value="recent">Recently watched</option>
+      <option value="name">Name A–Z</option>
+    </select>
+  </div>
+
+  <main class="channels-main">
+    <!-- Pinned Channels -->
+    <section id="pinned-section" class="channels-section hidden" aria-labelledby="pinned-heading">
+      <div class="channels-section-header">
+        <h2 id="pinned-heading" class="channels-section-title">Pinned Channels</h2>
+        <span id="pinned-count-badge" class="channels-section-count">0</span>
+      </div>
+      <div id="pinned-channels-container" class="channel-grid"></div>
+    </section>
+
+    <!-- All Channels -->
+    <section id="all-channels-section" class="channels-section" aria-labelledby="all-channels-heading">
+      <div id="all-channels-header" class="channels-section-header hidden">
+        <h2 id="all-channels-heading" class="channels-section-title">All Channels</h2>
+        <span id="all-count-badge" class="channels-section-count">0</span>
+      </div>
+      <div id="channels-container" class="channel-grid"></div>
+      <div class="load-more-wrap">
+        <button id="load-more-btn" class="btn hidden" type="button">Load More</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Toast -->
+  <div id="toast" class="toast"></div>
+
+  <!-- Footer -->
+  <footer class="page-footer">
+    <div class="page-footer-title">WatchHistory for YouTube™ v<span id="version-number">—</span></div>
+    <div class="page-footer-description">Tracks YouTube videos locally and resumes where you left off.</div>
+    <a href="https://github.com/GeorgeElliott/yt-watch-history" target="_blank" rel="noopener noreferrer"
+      class="page-footer-link">View on GitHub</a>
+    <span class="page-footer-divider">|</span>
+    <a href="https://ytwatchhistory.com" target="_blank" rel="noopener noreferrer"
+      class="page-footer-link">Visit Website</a>
+    <span class="page-footer-divider">|</span>
+    <a href="how-it-works.html#report-bug" class="page-footer-link">Report a Bug</a>
+    <div class="page-footer-legal">Copyright © 2026 George Elliott. Software licensed under the <a href="https://github.com/GeorgeElliott/yt-watch-history/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" class="page-footer-link">MIT License</a>. <a href="https://github.com/GeorgeElliott/yt-watch-history/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer" class="page-footer-link">Privacy Policy</a></div>
+  </footer>
+
+  <script src="core/core.js"></script>
+  <script src="core/db.js"></script>
+  <script src="channels.js"></script>
+</body>
+
+</html>

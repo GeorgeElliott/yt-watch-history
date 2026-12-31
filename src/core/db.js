@@ -614,6 +614,7 @@ function db_recordPlayback(sample) {
           title: sample.title || existing?.title || '',
           channel: sample.channel || existing?.channel || '',
           channelUrl: sample.channelUrl || existing?.channelUrl || '',
+          ...(sample.channelAvatar || existing?.channelAvatar ? { channelAvatar: sample.channelAvatar || existing?.channelAvatar } : {}),
           time: isLive ? (existing?.live ? Math.max(0, existing.time || 0) : 0) + sample.liveWatchDelta : sample.currentTime,
           duration: isLive ? 0 : (sample.duration || existing?.duration || 0),
           watched,

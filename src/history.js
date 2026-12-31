@@ -4,6 +4,9 @@ const sortSelect       = document.getElementById('sort-select');
 const hideWatchedToggle = document.getElementById('hide-watched-toggle');
 const loadMoreBtn      = document.getElementById('load-more-btn');
 const statTotal        = document.getElementById('stat-total');
+const channelFilterChip = document.getElementById('channel-filter-chip');
+const channelFilterLabel = document.getElementById('channel-filter-label');
+const clearChannelFilterBtn = document.getElementById('clear-channel-filter');
 
 const manifest = chrome.runtime.getManifest();
 document.getElementById('version-number').textContent = manifest.version;
@@ -12,7 +15,20 @@ let allHistory     = [];
 let filteredHistory = [];
 let currentIndex   = 0;
 let hideWatched    = false;
+let activeChannelFilter = (new URLSearchParams(window.location.search).get('channel') || '').trim();
 const PAGE_SIZE    = 24;
+
+const syncChannelFilterUI = () => {
+  if (!channelFilterChip || !channelFilterLabel) return;
+  if (activeChannelFilter) {
+    channelFilterLabel.textContent = `Channel: ${activeChannelFilter}`;
+    channelFilterChip.classList.remove('hidden');
+  } else {
+    channelFilterChip.classList.add('hidden');
+    channelFilterLabel.textContent = '';
+  }
+};
+syncChannelFilterUI();
 
 const showToast = (message) => {
   const toast = document.getElementById('toast');
@@ -36,8 +52,13 @@ const applyFilters = (preserveCapacity = false) => {
   const sort = sortSelect.value;
   let extractedId;
 
+  const normalizedChannelFilter = activeChannelFilter.toLowerCase();
+
   filteredHistory = allHistory.filter(v => {
     if (hideWatched && v.watched) return false;
+    if (normalizedChannelFilter && String(v.channel || '').trim().toLowerCase() !== normalizedChannelFilter) {
+      return false;
+    }
     if (!query) return true;
     if (v.title.toLowerCase().includes(query)) return true;
     if (v.channel && v.channel.toLowerCase().includes(query)) return true;
@@ -77,10 +98,10 @@ const renderBatch = () => {
     icon.textContent = '\uD83D\uDCFA';
     const text = document.createElement('div');
     text.className = 'empty-text';
-    text.textContent = searchInput.value ? 'No matching videos' : 'No history saved yet';
+    text.textContent = (searchInput.value || activeChannelFilter) ? 'No matching videos' : 'No history saved yet';
     const sub = document.createElement('div');
     sub.className = 'empty-sub';
-    sub.textContent = searchInput.value ? 'Try a different search term' : 'Watch YouTube videos to start tracking';
+    sub.textContent = (searchInput.value || activeChannelFilter) ? 'Try a different search or filter' : 'Watch YouTube videos to start tracking';
     empty.appendChild(icon);
     empty.appendChild(text);
     empty.appendChild(sub);
@@ -240,6 +261,17 @@ hideWatchedToggle.onchange = () => {
   hideWatched = hideWatchedToggle.checked;
   applyFilters();
 };
+
+if (clearChannelFilterBtn) {
+  clearChannelFilterBtn.onclick = () => {
+    activeChannelFilter = '';
+    syncChannelFilterUI();
+    const url = new URL(window.location.href);
+    url.searchParams.delete('channel');
+    window.history.replaceState({}, '', url);
+    applyFilters();
+  };
+}
 
 // Close menus on outside click
 document.addEventListener('click', () => {

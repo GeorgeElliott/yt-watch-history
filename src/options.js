@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Options page. Handles settings, import/export, and data management.
  * Requires db.js to be loaded first.
  */
@@ -89,14 +89,15 @@ const completeOperation = (message) => {
   if (importButton) importButton.disabled = false;
 };
 
-const downloadBackup = ({ videos, watchEvents, watchSessions }) => {
+const downloadBackup = ({ videos, watchEvents, watchSessions, pinnedChannels = [] }) => {
   const payload = {
     exportDate: new Date().toISOString(),
     dbVersion: db_getVersion(),
     count: videos.length,
     history: videos,
     watchEvents,
-    watchSessions
+    watchSessions,
+    pinnedChannels
   };
 
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -131,9 +132,21 @@ const onboardingRedirectRows = [
   document.getElementById('subscriptions-redirect-row')
 ];
 const backupReminderRow = document.getElementById('backup-reminder-row');
+const reportBugPanel = document.getElementById('report-bug');
 const highlightTarget = new URLSearchParams(location.search).get('highlight');
 const shouldHighlightRedirects = highlightTarget === 'redirects';
 const shouldHighlightBackup = highlightTarget === 'backup';
+const isReportBugTargeted = () => highlightTarget === 'report-bug' || location.hash === '#report-bug';
+
+const syncReportBugHighlight = () => {
+  if (!reportBugPanel) return;
+  const targeted = isReportBugTargeted();
+  reportBugPanel.classList.toggle('onboarding-highlight', targeted);
+  if (targeted) {
+    setTimeout(() => reportBugPanel.scrollIntoView({ behavior: 'smooth', block: 'center' }), 300);
+  }
+};
+window.addEventListener('hashchange', syncReportBugHighlight);
 
 chrome.storage.local.get({ firstTimeSetupComplete: false }, (data) => {
   if (!data.firstTimeSetupComplete && welcomeCard) {
@@ -148,7 +161,9 @@ chrome.storage.local.get({ firstTimeSetupComplete: false }, (data) => {
   if (!data.firstTimeSetupComplete || shouldHighlightBackup) {
     backupReminderRow?.classList.add('onboarding-highlight');
   }
-  if (shouldHighlightRedirects || shouldHighlightBackup) {
+  if (isReportBugTargeted()) {
+    syncReportBugHighlight();
+  } else if (shouldHighlightRedirects || shouldHighlightBackup) {
     const targetRow = shouldHighlightBackup ? backupReminderRow : onboardingRedirectRows[0];
     setTimeout(() => targetRow?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 300);
   }
@@ -336,7 +351,10 @@ document.getElementById('export-btn').onclick = () => {
     })
     .then((backup) => {
       setOperationStatus('Creating backup file...', 85);
-      downloadBackup(backup);
+      chrome.storage.local.get({ pinnedChannels: [] }, (data) => {
+        const pinnedChannels = Array.isArray(data.pinnedChannels) ? data.pinnedChannels : [];
+        downloadBackup({ ...backup, pinnedChannels });
+      });
     })
     .catch((error) => {
       console.error('[YTWH] Export failed:', error);
@@ -406,6 +424,7 @@ importFile.onchange = (e) => {
           title:      v.title,
           channel:    typeof v.channel    === 'string' ? v.channel    : '',
           channelUrl: typeof v.channelUrl === 'string' ? v.channelUrl : '',
+          ...(isSafeChannelAvatarUrl(v.channelAvatar) ? { channelAvatar: v.channelAvatar.trim() } : {}),
           time:       Math.floor(v.time),
           duration:   Number.isFinite(v.duration) ? Math.floor(v.duration) : 0,
           watched:    v.watched === true,
@@ -503,8 +522,16 @@ importFile.onchange = (e) => {
       })
         .then((count) => {
           completeOperation(`Import complete: ${count.toLocaleString()} videos restored.`);
-          // Update the cached count
-          chrome.storage.local.set({ videoCount: count });
+          // Update the cached count (and restore pinned channels if present in the backup).
+          const storageUpdate = { videoCount: count };
+          if (Array.isArray(data.pinnedChannels)) {
+            storageUpdate.pinnedChannels = [...new Set(
+              data.pinnedChannels
+                .filter((key) => typeof key === 'string' && key.trim().length > 0 && key.length <= 300)
+                .map((key) => key.trim())
+            )];
+          }
+          chrome.storage.local.set(storageUpdate);
           showToast(`Imported ${count.toLocaleString()} videos`);
         })
         .catch((error) => {
@@ -527,6 +554,15 @@ importFile.onchange = (e) => {
 // Version
 const manifest = chrome.runtime.getManifest();
 document.getElementById('version-number').textContent = manifest.version;
+const reportVersionEl = document.getElementById('report-version-number');
+if (reportVersionEl) reportVersionEl.textContent = `v${manifest.version}`;
+
+setupEmailReveal({
+  button: document.getElementById('reveal-email-btn'),
+  container: document.getElementById('email-display'),
+  version: manifest.version,
+  onCopy: () => showToast('Email copied')
+});
 
 // Theme sync
 const applyStoredTheme = () => {

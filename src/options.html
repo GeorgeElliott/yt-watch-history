@@ -17,6 +17,7 @@
     </div>
     <nav class="nav-tabs">
       <a href="history.html" class="nav-tab">History</a>
+      <a href="channels.html" class="nav-tab">Channels</a>
       <a href="timeline.html" class="nav-tab">Timeline</a>
       <a href="stats.html" class="nav-tab">Stats</a>
       <a href="options.html" class="nav-tab active">Options</a>
@@ -214,6 +215,20 @@
       </div>
     </div>
 
+    <!-- Report a Bug / Feedback -->
+    <div class="panel" id="report-bug">
+      <div class="panel-title">Report a Bug or Share Feedback</div>
+      <div class="panel-description">Found something broken or not working as expected? Please let me know before leaving a store review. I actively maintain WatchHistory and want to fix issues quickly. You can open an issue on GitHub or email me directly (no GitHub account needed).</div>
+      <div class="contact-actions">
+        <a href="https://github.com/GeorgeElliott/yt-watch-history/issues/new" target="_blank" rel="noopener noreferrer"
+          class="btn btn-primary btn-sm">Open an issue on GitHub</a>
+        <button type="button" id="reveal-email-btn" class="btn btn-sm" aria-expanded="false"
+          aria-controls="email-display">Reveal email</button>
+      </div>
+      <div id="email-display" class="contact-email-display" aria-live="polite"></div>
+      <div class="help-text contact-tip">Please provide as much information as possible (including your browser and WatchHistory version <span id="report-version-number"></span>), along with screenshots if you feel comfortable sharing your history. Any images or details you share will be removed once the bug has been fixed.</div>
+    </div>
+
     <!-- About -->
     <div class="about-section">
       <div class="version">WatchHistory for YouTube™ v<span id="version-number">1.1</span></div>
@@ -225,8 +240,7 @@
         <a href="https://ytwatchhistory.com" target="_blank" rel="noopener noreferrer"
           class="page-footer-link">Visit Website</a>
         <span class="page-footer-divider">|</span>
-        <a href="https://github.com/GeorgeElliott/yt-watch-history/issues" target="_blank" rel="noopener noreferrer"
-          class="page-footer-link">Report a Bug</a>
+        <a href="how-it-works.html#report-bug" class="page-footer-link">Report a Bug</a>
         <div class="page-footer-legal">Copyright © 2026 George Elliott. Software licensed under the <a href="https://github.com/GeorgeElliott/yt-watch-history/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" class="page-footer-link">MIT License</a>. <a href="https://github.com/GeorgeElliott/yt-watch-history/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer" class="page-footer-link">Privacy Policy</a></div>
       </div>
     </div>

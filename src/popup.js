@@ -261,6 +261,14 @@ document.getElementById('open-history').onclick = (e) => {
   chrome.tabs.create({ url: chrome.runtime.getURL('history.html') });
 };
 
+const openChannelsEl = document.getElementById('open-channels');
+if (openChannelsEl) {
+  openChannelsEl.onclick = (e) => {
+    e.preventDefault();
+    chrome.tabs.create({ url: chrome.runtime.getURL('channels.html') });
+  };
+}
+
 document.getElementById('open-timeline').onclick = (e) => {
   e.preventDefault();
   chrome.tabs.create({ url: chrome.runtime.getURL('timeline.html') });
@@ -275,6 +283,14 @@ document.getElementById('open-options').onclick = (e) => {
   e.preventDefault();
   chrome.tabs.create({ url: chrome.runtime.getURL('options.html') });
 };
+
+const openReportBugEl = document.getElementById('open-report-bug');
+if (openReportBugEl) {
+  openReportBugEl.onclick = (e) => {
+    e.preventDefault();
+    chrome.tabs.create({ url: chrome.runtime.getURL('how-it-works.html#report-bug') });
+  };
+}
 
 // Close all menus on outside click.
 document.addEventListener('click', () => {

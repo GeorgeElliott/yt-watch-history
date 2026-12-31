@@ -36,15 +36,17 @@ topButton.addEventListener('click', () => {
 });
 const emailButton = document.getElementById('reveal-email-btn');
 const emailDisplay = document.getElementById('email-display');
+const contactEmailParts = ['Z2VvcmdlZWxsaW90dGRldmVsb3Blcg==', 'Z21haWwuY29t'];
 emailButton.addEventListener('click', () => {
   const show = emailButton.getAttribute('aria-expanded') !== 'true';
   emailButton.setAttribute('aria-expanded', String(show));
   emailButton.textContent = show ? 'Hide email' : 'Reveal email';
   emailDisplay.replaceChildren();
   if (show) {
+    const email = contactEmailParts.map((part) => atob(part)).join('@');
     const link = document.createElement('a');
-    link.href = 'mailto:georgeelliottdeveloper@gmail.com';
-    link.textContent = 'georgeelliottdeveloper@gmail.com';
+    link.href = `mailto:${email}`;
+    link.textContent = email;
     emailDisplay.append(link);
   }
 });

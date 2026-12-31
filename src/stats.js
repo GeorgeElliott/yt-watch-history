@@ -60,12 +60,6 @@ const dayKey = (timestamp) => {
   return d.getTime();
 };
 
-// Only allow linking to YouTube channel URLs (or relative paths) —
-// guards against a malformed/malicious channelUrl value being used
-// as an href.
-const isSafeChannelUrl = (url) =>
-  typeof url === 'string' && (url.startsWith('https://www.youtube.com/') || url.startsWith('/'));
-
 const renderEmptyState = (container, message) => {
   const empty = document.createElement('div');
   empty.className = 'empty-state';

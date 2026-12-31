@@ -173,7 +173,7 @@ function loadExtractors(rootChildren, search = '?v=real-video&list=WL', title = 
     document: documentRoot
   });
   return vm.runInContext(
-    `${coreSource}\n${playerResponseBlock}\n${watchChannelBlock}\n${playlistCardBlock}\n${rendererChannelBlock}\n({ getChannelName, getChannelUrl, getWatchChannelInfo, getWatchVideo, isWatchRootStale, getWatchTitle, getPlayerResponse, getVideoStreamState, hasExplicitTimestamp, isPlaylistCardRenderer, getRendererChannel, getRendererChannelUrl, THUMBNAIL_RENDERERS })`,
+    `${coreSource}\n${playerResponseBlock}\n${watchChannelBlock}\n${playlistCardBlock}\n${rendererChannelBlock}\n({ getChannelName, getChannelUrl, getChannelAvatar, getWatchChannelInfo, getWatchVideo, isWatchRootStale, getWatchTitle, getPlayerResponse, getVideoStreamState, hasExplicitTimestamp, isPlaylistCardRenderer, getRendererChannel, getRendererChannelUrl, getRendererChannelAvatar, THUMBNAIL_RENDERERS })`,
     context
   );
 }
@@ -452,4 +452,43 @@ test('ignores non-channel links in #upload-info and strips badge/tooltip text fr
 
   const api = loadExtractors(dom, '?v=badge-vid');
   assert.equal(api.getChannelName(), 'Verified Creator');
+});
+
+test('extracts safe YouTube channel profile picture from watch owner container and rejects unsafe hosts', () => {
+  const dom = [
+    el('ytd-watch-flexy', { 'video-id': 'avatar-vid' }, [
+      el('ytd-watch-metadata', {}, [
+        el('div', { id: 'owner' }, [
+          el('ytd-video-owner-renderer', {}, [
+            el('div', { id: 'avatar' }, [
+              el('img', { src: 'https://yt3.ggpht.com/creator-avatar=s88-c-k-c0x00ffffff-no-rj' })
+            ]),
+            el('ytd-channel-name', { id: 'channel-name' }, [
+              el('a', { href: '/@avatar-creator', text: 'Avatar Creator' })
+            ])
+          ])
+        ])
+      ])
+    ])
+  ];
+
+  const api = loadExtractors(dom, '?v=avatar-vid');
+  assert.equal(api.getChannelName(), 'Avatar Creator');
+  assert.equal(api.getChannelAvatar(), 'https://yt3.ggpht.com/creator-avatar=s88-c-k-c0x00ffffff-no-rj');
+
+  const unsafeDom = [
+    el('ytd-watch-flexy', { 'video-id': 'unsafe-vid' }, [
+      el('ytd-watch-metadata', {}, [
+        el('div', { id: 'owner' }, [
+          el('ytd-video-owner-renderer', {}, [
+            el('div', { id: 'avatar' }, [el('img', { src: 'https://evil.example/pic.jpg' })]),
+            el('ytd-channel-name', { id: 'channel-name' }, [
+              el('a', { href: '/@unsafe-creator', text: 'Unsafe Creator' })
+            ])
+          ])
+        ])
+      ])
+    ])
+  ];
+  assert.equal(loadExtractors(unsafeDom, '?v=unsafe-vid').getChannelAvatar(), '');
 });

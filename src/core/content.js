@@ -308,6 +308,42 @@ const WATCH_OWNER_TEXT_SELECTORS = [
   'ytd-channel-name'
 ];
 
+const CHANNEL_AVATAR_SELECTORS = [
+  '#avatar img',
+  'yt-avatar-shape img',
+  'yt-decorated-avatar-view-model img',
+  'yt-img-shadow img',
+  'img[src*="yt3.ggpht.com"]',
+  'img[src*="yt3.googleusercontent.com"]'
+];
+
+const normalizeChannelAvatarUrl = (src) => {
+  const raw = typeof src === 'string' ? src.trim() : '';
+  if (!raw) return '';
+  try {
+    const url = new URL(raw, 'https://yt3.ggpht.com');
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+    const normalized = `https://${url.host}${url.pathname}${url.search}`;
+    return isSafeChannelAvatarUrl(normalized) ? normalized : '';
+  } catch {
+    return '';
+  }
+};
+
+const extractAvatarFromContainer = (container, requireValidOwner = false) => {
+  if (!container) return '';
+  for (const selector of CHANNEL_AVATAR_SELECTORS) {
+    const images = container.querySelectorAll(selector);
+    for (const img of images) {
+      if (img.closest('[hidden]')) continue;
+      if (requireValidOwner && !isValidWatchOwnerElement(img)) continue;
+      const src = normalizeChannelAvatarUrl(img.getAttribute('src') || img.currentSrc || '');
+      if (src) return src;
+    }
+  }
+  return '';
+};
+
 const normalizeChannelUrl = (href) => {
   const raw = typeof href === 'string' ? href.trim() : '';
   if (!raw) return '';
@@ -349,6 +385,7 @@ const isValidWatchOwnerElement = (element) =>
 const extractChannelFromContainer = (container, linkSelectors, textSelectors, requireValidOwner = false) => {
   if (!container) return null;
   let fallbackUrl = '';
+  const channelAvatar = extractAvatarFromContainer(container, requireValidOwner);
 
   for (const selector of linkSelectors) {
     const links = container.querySelectorAll(selector);
@@ -361,7 +398,7 @@ const extractChannelFromContainer = (container, linkSelectors, textSelectors, re
 
       const text = getCleanElementText(link);
       if (text && text.length < 200) {
-        return { channel: text, channelUrl: url || fallbackUrl };
+        return { channel: text, channelUrl: url || fallbackUrl, channelAvatar };
       }
     }
   }
@@ -374,7 +411,7 @@ const extractChannelFromContainer = (container, linkSelectors, textSelectors, re
 
       const text = getCleanElementText(element);
       if (text && text.length < 200) {
-        return { channel: text, channelUrl: fallbackUrl };
+        return { channel: text, channelUrl: fallbackUrl, channelAvatar };
       }
     }
   }
@@ -511,12 +548,14 @@ const getWatchChannelInfo = (videoId = new URLSearchParams(window.location.searc
     }
   }
 
-  return { channel: '', channelUrl: '' };
+  return { channel: '', channelUrl: '', channelAvatar: '' };
 };
 
 const getChannelName = (videoId) => getWatchChannelInfo(videoId).channel;
 
 const getChannelUrl = (videoId) => getWatchChannelInfo(videoId).channelUrl;
+
+const getChannelAvatar = (videoId) => getWatchChannelInfo(videoId).channelAvatar || '';
 
 const _doSaveProgressInternal = (watchedThreshold = cachedWatchedThreshold, generation = recordingGeneration, sampleAt = Date.now()) => {
   if (ghostModeActive || generation !== recordingGeneration || suspendAdTracking()) return;
@@ -552,6 +591,7 @@ const _doSaveProgressInternal = (watchedThreshold = cachedWatchedThreshold, gene
     title: getWatchTitle(videoId),
     channel: getChannelName(),
     channelUrl: getChannelUrl(),
+    channelAvatar: typeof getChannelAvatar === 'function' ? getChannelAvatar() : '',
     currentTime: Math.floor(currentTime),
     duration: Math.floor(duration),
     progress,
@@ -1044,11 +1084,13 @@ const RENDERER_CHANNEL_TEXT_SELECTORS = [
 
 const getRendererChannelInfo = (renderer) =>
   extractChannelFromContainer(renderer, RENDERER_CHANNEL_LINK_SELECTORS, RENDERER_CHANNEL_TEXT_SELECTORS)
-  || { channel: '', channelUrl: '' };
+  || { channel: '', channelUrl: '', channelAvatar: '' };
 
 const getRendererChannel = (renderer) => getRendererChannelInfo(renderer).channel;
 
 const getRendererChannelUrl = (renderer) => getRendererChannelInfo(renderer).channelUrl;
+
+const getRendererChannelAvatar = (renderer) => getRendererChannelInfo(renderer).channelAvatar || '';
 
 /**
  * toggleWatchedForVideo()
@@ -1063,11 +1105,12 @@ const toggleWatchedForVideo = (renderer, link, videoId) => {
       watchedThreshold,
       fallbackVideo: {
         videoId,
-        title:      getRendererTitle(renderer, link),
-        channel:    getRendererChannel(renderer),
-        channelUrl: getRendererChannelUrl(renderer),
-        time:       0,
-        duration:   0
+        title:         getRendererTitle(renderer, link),
+        channel:       getRendererChannel(renderer),
+        channelUrl:    getRendererChannelUrl(renderer),
+        channelAvatar: getRendererChannelAvatar(renderer),
+        time:          0,
+        duration:      0
       }
     }, (result) => {
       if (!result?.video) return;

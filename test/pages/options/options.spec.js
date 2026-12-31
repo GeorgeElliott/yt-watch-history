@@ -78,6 +78,13 @@ test('options query string highlights redirect settings after setup', async () =
     await optionsPage.goto(`chrome-extension://${extension.extensionId}/options.html?highlight=redirects`);
     await expect(optionsPage.locator('#history-redirect-row')).toHaveClass(/onboarding-highlight/);
     await expect(optionsPage.locator('#subscriptions-redirect-row')).toHaveClass(/onboarding-highlight/);
+    for (const selector of ['#history-redirect-row', '#subscriptions-redirect-row']) {
+      const borders = await optionsPage.locator(selector).evaluate((el) => {
+        const style = getComputedStyle(el);
+        return [style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor];
+      });
+      expect(borders).toEqual(['rgb(21, 101, 192)', 'rgb(21, 101, 192)', 'rgb(21, 101, 192)', 'rgb(21, 101, 192)']);
+    }
   } finally {
     await extension.close();
   }
@@ -90,6 +97,59 @@ test('options query string highlights the backup reminder setting', async () => 
     const optionsPage = await extension.context.newPage();
     await optionsPage.goto(`chrome-extension://${extension.extensionId}/options.html?highlight=backup`);
     await expect(optionsPage.locator('#backup-reminder-row')).toHaveClass(/onboarding-highlight/);
+    const borders = await optionsPage.locator('#backup-reminder-row').evaluate((el) => {
+      const style = getComputedStyle(el);
+      return [style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor];
+    });
+    expect(borders).toEqual(['rgb(21, 101, 192)', 'rgb(21, 101, 192)', 'rgb(21, 101, 192)', 'rgb(21, 101, 192)']);
+  } finally {
+    await extension.close();
+  }
+});
+
+test('bug report panel reveals and hides the obfuscated email on Options and How it works', async () => {
+  const extension = await launchExtension();
+
+  try {
+    const manifest = await extension.serviceWorker.evaluate(() => chrome.runtime.getManifest());
+    for (const pageName of ['options.html', 'how-it-works.html']) {
+      const page = await extension.context.newPage();
+      await page.goto(`chrome-extension://${extension.extensionId}/${pageName}`);
+
+      const panel = page.locator('#report-bug');
+      const revealBtn = panel.locator('#reveal-email-btn');
+      const emailDisplay = panel.locator('#email-display');
+
+      await expect(panel).toBeVisible();
+      await expect(panel).not.toHaveClass(/onboarding-highlight/);
+      await expect(panel).not.toContainText('—');
+      await expect(panel.locator('a[href="https://github.com/GeorgeElliott/yt-watch-history/issues/new"]')).toBeVisible();
+      await expect(revealBtn).toHaveText('Reveal email');
+      await expect(revealBtn).toHaveAttribute('aria-expanded', 'false');
+      await expect(emailDisplay).toBeEmpty();
+
+      await revealBtn.click();
+      await expect(revealBtn).toHaveText('Hide email');
+      await expect(revealBtn).toHaveAttribute('aria-expanded', 'true');
+      const mailtoLink = emailDisplay.locator('a.contact-email-link');
+      await expect(mailtoLink).toHaveText(/@gmail\.com$/);
+      await expect(mailtoLink).toHaveAttribute('href', new RegExp(`^mailto:.*subject=WatchHistory%20for%20YouTube%20v${manifest.version.replace(/\./g, '\\.')}`));
+      await expect(emailDisplay.getByRole('button', { name: 'Copy email' })).toBeVisible();
+
+      await revealBtn.click();
+      await expect(revealBtn).toHaveText('Reveal email');
+      await expect(revealBtn).toHaveAttribute('aria-expanded', 'false');
+      await expect(emailDisplay).toBeEmpty();
+
+      await page.goto(`chrome-extension://${extension.extensionId}/${pageName}#report-bug`);
+      await expect(panel).toHaveClass(/onboarding-highlight/);
+      const borders = await panel.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return [style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor];
+      });
+      expect(borders).toEqual(['rgb(21, 101, 192)', 'rgb(21, 101, 192)', 'rgb(21, 101, 192)', 'rgb(21, 101, 192)']);
+      await page.close();
+    }
   } finally {
     await extension.close();
   }
